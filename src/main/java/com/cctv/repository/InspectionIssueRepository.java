@@ -7,4 +7,6 @@ import java.util.List;
 public interface InspectionIssueRepository extends JpaRepository<InspectionIssueEntity, Long> {
     List<InspectionIssueEntity> findByDepartment_IdOrderByCreatedDateDesc(Long departmentId);
     List<InspectionIssueEntity> findByCompany_CompanyIdOrderByCreatedDateDesc(Long companyId);
+
+
 }

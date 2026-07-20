@@ -39,11 +39,17 @@ public class InspectionServiceImpl implements InspectionService {
     private final InspectionIssueRepository inspectionIssueRepository;
     private final StaffRepository staffRepository;
     private final InspectionImageRepository inspectionImageRepository;
-
+    // ── ADD field ──
+    private final InspectionIssueImageRepository inspectionIssueImageRepository;
 
     public InspectionServiceImpl(CompanyRepository companyRepository,
                                  DepartmentRepository departmentRepository,
-                                 CameraDetailRepository cameraDetailRepository, InspectionRepository inspectionRepository, InspectionCameraRepository inspectionCameraRepository, InspectionIssueRepository inspectionIssueRepository, StaffRepository staffRepository, InspectionImageRepository inspectionImageRepository) {
+                                 CameraDetailRepository cameraDetailRepository,
+                                 InspectionRepository inspectionRepository,
+                                 InspectionCameraRepository inspectionCameraRepository,
+                                 InspectionIssueRepository inspectionIssueRepository,
+                                 StaffRepository staffRepository,
+                                 InspectionImageRepository inspectionImageRepository, InspectionIssueImageRepository inspectionIssueImageRepository) {
         this.companyRepository = companyRepository;
         this.departmentRepository = departmentRepository;
         this.cameraDetailRepository = cameraDetailRepository;
@@ -52,6 +58,7 @@ public class InspectionServiceImpl implements InspectionService {
         this.inspectionIssueRepository = inspectionIssueRepository;
         this.staffRepository = staffRepository;
         this.inspectionImageRepository = inspectionImageRepository;
+        this.inspectionIssueImageRepository = inspectionIssueImageRepository;
     }
 
     @Override
@@ -331,14 +338,26 @@ public class InspectionServiceImpl implements InspectionService {
                     return new NoSuchElementException("Image not found: " + imageId);
                 });
     }
+    @Override
+    public InspectionIssueImageEntity getIssueImage(Long imageId) {
+        logger.info("Fetching issue image id={}", imageId);
+        return inspectionIssueImageRepository.findById(imageId)
+                .orElseThrow(() -> {
+                    logger.error("Issue image not found id={}", imageId);
+                    return new NoSuchElementException("Issue image not found: " + imageId);
+                });
+    }
 
 
 
+
+    // @Override createIssue(IssueRequest request) method entirely with:
     @Override
     @Transactional
-    public IssueResponse createIssue(IssueRequest request) {
-        logger.info("Creating issue for companyId={}, departmentId={}, cameraId={}",
-                request.getCompanyId(), request.getDepartmentId(), request.getCameraId());
+    public IssueResponse createIssue(IssueRequest request, MultipartFile signature, List<MultipartFile> images) {
+        logger.info("Creating issue for companyId={}, departmentId={}, cameraId={}, hasSignature={}, imageCount={}",
+                request.getCompanyId(), request.getDepartmentId(), request.getCameraId(),
+                signature != null && !signature.isEmpty(), images != null ? images.size() : 0);
 
         if (request.getCompanyId() == null || request.getDepartmentId() == null) {
             logger.error("Missing companyId/departmentId for issue creation");
@@ -347,6 +366,10 @@ public class InspectionServiceImpl implements InspectionService {
         if (request.getReportedByEmpPrimeId() == null) {
             logger.error("Missing reportedBy for issue creation");
             throw new IllegalArgumentException("Reported-by engineer is required");
+        }
+        if (signature == null || signature.isEmpty()) {
+            logger.error("Missing signature for issue creation, departmentId={}", request.getDepartmentId());
+            throw new IllegalArgumentException("Signature is required for issue submission");
         }
 
         CompanyEntity company = companyRepository.findById(request.getCompanyId())
@@ -378,17 +401,54 @@ public class InspectionServiceImpl implements InspectionService {
         issue.setStatus(StringUtils.hasText(request.getStatus()) ? request.getStatus() : "Open");
         issue.setResolutionRemark(request.getResolutionRemark());
 
+        // ── Convert signature file to base64 and store, same shape as InspectionEntity.signature ──
+        try {
+            String base64Signature = "data:" + signature.getContentType() + ";base64,"
+                    + java.util.Base64.getEncoder().encodeToString(signature.getBytes());
+            issue.setSignature(base64Signature);
+        } catch (IOException e) {
+            logger.error("Failed to read signature bytes for issue creation, departmentId={}", request.getDepartmentId(), e);
+            throw new RuntimeException("Failed to process signature image", e);
+        }
+
         if ("Resolved".equalsIgnoreCase(issue.getStatus())) {
             issue.setResolvedBy(reporter.getFirstName() + " " + reporter.getLastName());
             issue.setResolvedDate(LocalDate.now());
             logger.info("Issue created directly in Resolved state by staffId={}", reporter.getEmployeePrimeId());
         }
 
+        // ── Handle site photos: read bytes, store as BLOB rows linked to this issue ──
+        if (images != null) {
+            for (MultipartFile file : images) {
+                if (file == null || file.isEmpty()) {
+                    logger.warn("Skipping empty image file during issue creation, departmentId={}", department.getId());
+                    continue;
+                }
+                if (!StringUtils.hasText(file.getContentType()) || !file.getContentType().startsWith("image/")) {
+                    logger.warn("Skipping non-image file '{}' (contentType={})", file.getOriginalFilename(), file.getContentType());
+                    continue;
+                }
+                try {
+                    InspectionIssueImageEntity imgEntity = new InspectionIssueImageEntity();
+                    imgEntity.setFileName(StringUtils.cleanPath(
+                            file.getOriginalFilename() != null ? file.getOriginalFilename() : "image"));
+                    imgEntity.setContentType(file.getContentType());
+                    imgEntity.setImageData(file.getBytes());
+                    imgEntity.setFileSize(file.getSize());
+                    issue.addImage(imgEntity);
+                } catch (IOException e) {
+                    logger.error("Failed to read bytes for uploaded issue image '{}'", file.getOriginalFilename(), e);
+                    throw new RuntimeException("Failed to process uploaded image: " + file.getOriginalFilename(), e);
+                }
+            }
+        }
+
         InspectionIssueEntity saved = inspectionIssueRepository.save(issue);
-        logger.info("Issue saved id={}", saved.getId());
+        logger.info("Issue saved id={}, images={}", saved.getId(), saved.getImages().size());
 
         return mapIssueToResponse(saved);
     }
+
 
     @Override
     public List<IssueResponse> getIssuesByDepartment(Long departmentId) {
@@ -428,6 +488,14 @@ public class InspectionServiceImpl implements InspectionService {
         dto.setResolvedBy(issue.getResolvedBy());
         dto.setResolvedDate(issue.getResolvedDate() != null ? issue.getResolvedDate().toString() : null);
         dto.setCreatedDate(issue.getCreatedDate() != null ? issue.getCreatedDate().toString() : null);
+        dto.setImageUrls(issue.getImages().stream()
+                .map(img -> "/api/inspection/issues/image/" + img.getId())
+                .collect(Collectors.toList()));
+
+        // REPLACE (if you added a raw setSignature line earlier) or ADD:
+        dto.setSignature(StringUtils.hasText(issue.getSignature())
+                ? "/api/inspection/issues/signature/" + issue.getId()
+                : null);
         return dto;
     }
 
@@ -546,6 +614,42 @@ public class InspectionServiceImpl implements InspectionService {
         InspectionIssueEntity saved = inspectionIssueRepository.save(issue);
         logger.info("Issue approved id={}", saved.getId());
         return mapIssueToResponse(saved);
+    }
+
+
+    @Override
+    public List<IssueResponse> getIssuesByCompany(Long companyId) {
+        logger.info("Fetching issues for companyId={}", companyId);
+        if (companyId == null) {
+            logger.warn("companyId null - returning empty issue list");
+            return new ArrayList<>();
+        }
+        List<InspectionIssueEntity> issues = inspectionIssueRepository.findByCompany_CompanyIdOrderByCreatedDateDesc(companyId);
+        logger.info("Found {} issues for companyId={}", issues.size(), companyId);
+        return issues.stream().map(this::mapIssueToResponse).collect(Collectors.toList());
+    }
+
+    @Override
+    public String getIssueSignatureDataUri(Long issueId) {
+        logger.info("Fetching signature for issueId={}", issueId);
+        InspectionIssueEntity issue = inspectionIssueRepository.findById(issueId)
+                .orElseThrow(() -> {
+                    logger.error("Issue not found for signature fetch id={}", issueId);
+                    return new NoSuchElementException("Issue not found: " + issueId);
+                });
+        return issue.getSignature();
+    }
+
+    // ADD, near getIssuesByCompany():
+    @Override
+    public IssueResponse getIssueById(Long id) {
+        logger.info("Fetching issue id={}", id);
+        InspectionIssueEntity issue = inspectionIssueRepository.findById(id)
+                .orElseThrow(() -> {
+                    logger.error("Issue not found id={}", id);
+                    return new NoSuchElementException("Issue not found: " + id);
+                });
+        return mapIssueToResponse(issue);
     }
 
     // ── Helper: maps entity -> report response, including camera checklist + image URLs ──

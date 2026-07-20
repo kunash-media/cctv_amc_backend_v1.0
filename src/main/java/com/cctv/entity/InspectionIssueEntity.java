@@ -2,6 +2,8 @@ package com.cctv.entity;
 
 import jakarta.persistence.*;
 import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.List;
 
 @Entity
 @Table(name = "inspection_issues")
@@ -61,6 +63,20 @@ public class InspectionIssueEntity {
     @Column(name = "created_date", updatable = false)
     private LocalDate createdDate;
 
+    // ── ADD after createdDate field, alongside the other columns ──
+    @Column(name = "signature", columnDefinition = "LONGBLOB")
+    private String signature; // base64 PNG
+
+    // ── ADD after existing fields, before the no-arg constructor ──
+    @OneToMany(mappedBy = "issue", cascade = CascadeType.ALL, orphanRemoval = true, fetch = FetchType.LAZY)
+    @com.fasterxml.jackson.annotation.JsonManagedReference(value = "issue-images")
+    private List<InspectionIssueImageEntity> images = new ArrayList<>();
+
+    public void addImage(InspectionIssueImageEntity image) {
+        images.add(image);
+        image.setIssue(this);
+    }
+
     public InspectionIssueEntity() {}
 
     @PrePersist
@@ -68,9 +84,16 @@ public class InspectionIssueEntity {
         this.createdDate = LocalDate.now();
     }
 
+    // ── ADD getter/setter (near getImages()/setImages()) ──
+    public String getSignature() { return signature; }
+    public void setSignature(String signature) { this.signature = signature; }
+
     // Getters & Setters
     public Long getId() { return id; }
     public void setId(Long id) { this.id = id; }
+
+    public List<InspectionIssueImageEntity> getImages() { return images; }
+    public void setImages(List<InspectionIssueImageEntity> images) { this.images = images; }
 
     public CompanyEntity getCompany() { return company; }
     public void setCompany(CompanyEntity company) { this.company = company; }

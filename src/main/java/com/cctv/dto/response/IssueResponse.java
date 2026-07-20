@@ -1,5 +1,7 @@
 package com.cctv.dto.response;
 
+import java.util.List;
+
 public class IssueResponse {
     private Long id;
     private String company;
@@ -17,6 +19,19 @@ public class IssueResponse {
     private Boolean approved;
     private String approvedBy;
     private String approvedDate;
+
+    // ADD to IssueResponse.java, alongside imageUrls:
+    private String signature;
+
+    // ── ADD field + getter/setter ──
+    private List<String> imageUrls;
+
+    public List<String> getImageUrls() { return imageUrls; }
+    public void setImageUrls(List<String> imageUrls) { this.imageUrls = imageUrls; }
+
+
+    public String getSignature() { return signature; }
+    public void setSignature(String signature) { this.signature = signature; }
 
     // Getters & Setters
     public Long getId() { return id; }

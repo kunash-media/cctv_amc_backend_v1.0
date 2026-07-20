@@ -86,12 +86,43 @@ public class InspectionController {
                 .body(image.getImageData());
     }
 
-    @PostMapping("/issues")
-    public ResponseEntity<IssueResponse> createIssue(@RequestBody IssueRequest request) {
-        logger.info("POST /api/inspection/issues called for departmentId={}", request.getDepartmentId());
-        IssueResponse response = inspectionService.createIssue(request);
+//    @PostMapping("/issues")
+//    public ResponseEntity<IssueResponse> createIssue(@RequestBody IssueRequest request) {
+//        logger.info("POST /api/inspection/issues called for departmentId={}", request.getDepartmentId());
+//        IssueResponse response = inspectionService.createIssue(request);
+//        logger.info("Issue created successfully id={}", response.getId());
+//        return ResponseEntity.status(HttpStatus.CREATED).body(response);
+//    }
+
+    // WITH:
+    // REPLACE the createIssue endpoint entirely with:
+    @PostMapping(value = "/issues", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ResponseEntity<IssueResponse> createIssue(
+            @RequestPart("data") String dataJson,
+            @RequestPart("signature") MultipartFile signature,
+            @RequestPart(value = "images", required = false) List<MultipartFile> images) throws Exception {
+
+        IssueRequest request = objectMapper.readValue(dataJson, IssueRequest.class);
+
+        logger.info("POST /api/inspection/issues called for departmentId={}, hasSignature={}, imageCount={}",
+                request.getDepartmentId(), signature != null && !signature.isEmpty(),
+                images != null ? images.size() : 0);
+
+        IssueResponse response = inspectionService.createIssue(
+                request, signature, images != null ? images : Collections.emptyList());
+
         logger.info("Issue created successfully id={}", response.getId());
         return ResponseEntity.status(HttpStatus.CREATED).body(response);
+    }
+
+    @GetMapping("/issues/image/{imageId}")
+    public ResponseEntity<byte[]> getIssueImage(@PathVariable Long imageId) {
+        logger.info("GET /api/inspection/issues/image/{} called", imageId);
+        var image = inspectionService.getIssueImage(imageId);
+        return ResponseEntity.ok()
+                .contentType(MediaType.parseMediaType(
+                        image.getContentType() != null ? image.getContentType() : "application/octet-stream"))
+                .body(image.getImageData());
     }
 
     @GetMapping("/issues")
@@ -151,5 +182,34 @@ public class InspectionController {
             @PathVariable Long id, @RequestBody ApproveRequest request) {
         logger.info("POST /api/inspection/issues/{}/approve called", id);
         return ResponseEntity.ok(inspectionService.approveIssue(id, request.getApprovedBy()));
+    }
+
+    // ADD, near the other issue endpoints:
+    @GetMapping("/issue/company/{companyId}")
+    public ResponseEntity<List<IssueResponse>> getIssuesByCompany(@PathVariable Long companyId) {
+        logger.info("GET /api/inspection/issue/{} called", companyId);
+        return ResponseEntity.ok(inspectionService.getIssuesByCompany(companyId));
+    }
+
+    @GetMapping("/issue/{id}")
+    public ResponseEntity<IssueResponse> getIssueById(@PathVariable Long id) {
+        logger.info("GET /api/inspection/issue/{} called", id);
+        return ResponseEntity.ok(inspectionService.getIssueById(id));
+    }
+
+    @GetMapping("/issues/signature/{issueId}")
+    public ResponseEntity<byte[]> getIssueSignature(@PathVariable Long issueId) {
+        logger.info("GET /api/inspection/issues/signature/{} called", issueId);
+        String dataUri = inspectionService.getIssueSignatureDataUri(issueId);
+        if (dataUri == null || !dataUri.contains(",")) {
+            return ResponseEntity.notFound().build();
+        }
+        String meta = dataUri.substring(0, dataUri.indexOf(","));       // "data:image/png;base64"
+        String base64Data = dataUri.substring(dataUri.indexOf(",") + 1);
+        String contentType = meta.substring(5, meta.indexOf(";"));      // "image/png"
+        byte[] bytes = java.util.Base64.getDecoder().decode(base64Data);
+        return ResponseEntity.ok()
+                .contentType(MediaType.parseMediaType(contentType))
+                .body(bytes);
     }
 }
